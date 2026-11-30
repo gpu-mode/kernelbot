@@ -23,6 +23,8 @@ from libkernelbot.utils import (
 
 logger = setup_logging(__name__)
 
+DAILY_SUBMISSION_LIMIT = 100
+
 
 class LeaderboardDB:
     def __init__(self, url: str, ssl_mode: str):
@@ -284,6 +286,39 @@ class LeaderboardDB:
                 time = time.astimezone()
             time = time.astimezone(datetime.timezone.utc)
 
+            self.cursor.execute(
+                """
+                INSERT INTO leaderboard.user_info (id, user_name)
+                VALUES (%s, %s) ON CONFLICT (id) DO NOTHING
+                """,
+                (str(user_id), user_name),
+            )
+            # Reserve allowance in the same transaction as the submission. The
+            # row lock makes this atomic, and deleting submissions cannot refund it.
+            self.cursor.execute(
+                """
+                UPDATE leaderboard.user_info
+                SET daily_submission_count = CASE
+                        WHEN submission_count_date = quota.today THEN daily_submission_count + 1
+                        ELSE 1
+                    END,
+                    submission_count_date = quota.today
+                FROM (
+                    SELECT (statement_timestamp() AT TIME ZONE 'America/Los_Angeles')::date AS today
+                ) quota
+                WHERE id = %s
+                    AND (submission_count_date IS DISTINCT FROM quota.today OR daily_submission_count < %s)
+                RETURNING daily_submission_count
+                """,
+                (str(user_id), DAILY_SUBMISSION_LIMIT),
+            )
+            if self.cursor.fetchone() is None:
+                raise KernelBotError(
+                    f"Daily submission limit exceeded: {DAILY_SUBMISSION_LIMIT} submissions per user "
+                    "across all leaderboards and modes. Resets at midnight Pacific time.",
+                    code=429,
+                )
+
             # check if we already have the code
             self.cursor.execute(
                 """
@@ -311,21 +346,6 @@ class LeaderboardDB:
                     (code.encode("utf-8"),),
                 )
                 code_id = self.cursor.fetchone()
-            # Check if user exists in user_info, if not add them
-            self.cursor.execute(
-                """
-                SELECT 1 FROM leaderboard.user_info WHERE id = %s
-                """,
-                (str(user_id),),
-            )
-            if not self.cursor.fetchone():
-                self.cursor.execute(
-                    """
-                    INSERT INTO leaderboard.user_info (id, user_name)
-                    VALUES (%s, %s)
-                    """,
-                    (str(user_id), user_name),
-                )
             self.cursor.execute(
                 """
                 INSERT INTO leaderboard.submission (leaderboard_id, file_name,
@@ -348,6 +368,9 @@ class LeaderboardDB:
             assert submission_id is not None
             self.connection.commit()
             return submission_id
+        except KernelBotError:
+            self.connection.rollback()
+            raise
         except psycopg2.Error as e:
             logger.error(
                 "Error during creation of submission for leaderboard '%s' by user '%s'",

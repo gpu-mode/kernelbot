@@ -2,6 +2,8 @@ import copy
 import dataclasses
 import datetime
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 from test_report import sample_compile_result, sample_run_result, sample_system_info
@@ -11,7 +13,7 @@ from libkernelbot.db_types import IdentityType
 from libkernelbot.utils import KernelBotError
 
 
-def _submit_leaderboard(database, task_directory):
+def _submit_leaderboard(database, task_directory, name="submit-leaderboard"):
     """
     Creates a leaderboard called 'submit-leaderboard' and returns its ID.
     """
@@ -22,7 +24,7 @@ def _submit_leaderboard(database, task_directory):
 
     with database as db:
         return db.create_leaderboard(
-            name="submit-leaderboard",
+            name=name,
             deadline=deadline,
             definition=definition,
             creator_id=1,
@@ -1424,6 +1426,95 @@ def test_set_leaderboard_visibility(database, submit_leaderboard):
 
 
 # --- Rate Limit Tests ---
+
+
+def test_daily_submission_limit_shared_across_boards_and_modes(database, submit_leaderboard, task_directory):
+    _submit_leaderboard(database, task_directory, name="another-leaderboard")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    with database as db:
+        for i in range(100):
+            last_id = db.create_submission(
+                ["submit-leaderboard", "another-leaderboard"][i % 2],
+                "test.py", 123, "code", now,
+                mode_category=["test", "leaderboard", None][i % 3],
+            )
+        with pytest.raises(KernelBotError, match="100 submissions per user") as error:
+            db.create_submission("another-leaderboard", "test.py", 123, "code", now)
+        assert error.value.http_code == 429
+
+        # Another user has their own allowance. Removing an accepted submission
+        # or failing its evaluation does not replenish the original user's quota.
+        assert db.create_submission("submit-leaderboard", "test.py", 456, "code", now)
+        db.mark_submission_hacked(last_id, error="invalid kernel")
+        db.delete_submission(last_id)
+        with pytest.raises(KernelBotError) as error:
+            db.create_submission("submit-leaderboard", "test.py", 123, "code", now)
+        assert error.value.http_code == 429
+
+
+def test_daily_submission_limit_resets_on_new_pacific_day(database, submit_leaderboard):
+    # Historical submission timestamps must not let callers choose their quota day.
+    historical_time = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
+    with database as db:
+        db.create_submission("submit-leaderboard", "test.py", 123, "code", historical_time)
+        db.cursor.execute(
+            """
+            SELECT submission_count_date, daily_submission_count,
+                   (CURRENT_TIMESTAMP AT TIME ZONE 'America/Los_Angeles')::date
+            FROM leaderboard.user_info WHERE id = '123'
+            """
+        )
+        counted_day, count, today = db.cursor.fetchone()
+        assert counted_day == today
+        assert count == 1
+        db.cursor.execute(
+            "UPDATE leaderboard.user_info SET submission_count_date = %s, daily_submission_count = 100 "
+            "WHERE id = '123'",
+            (today - datetime.timedelta(days=1),),
+        )
+        db.connection.commit()
+        db.create_submission("submit-leaderboard", "test.py", 123, "code", historical_time)
+        db.cursor.execute(
+            "SELECT submission_count_date, daily_submission_count FROM leaderboard.user_info WHERE id = '123'"
+        )
+        assert db.cursor.fetchone() == (today, 1)
+
+
+def test_daily_submission_limit_rolls_back_failed_insert(database, submit_leaderboard):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    with database as db:
+        db.create_submission("submit-leaderboard", "test.py", 123, "code", now)
+        with pytest.raises(KernelBotError, match="Error during creation"):
+            db.create_submission("missing-leaderboard", "test.py", 123, "code", now)
+        db.cursor.execute("SELECT daily_submission_count FROM leaderboard.user_info WHERE id = '123'")
+        assert db.cursor.fetchone()[0] == 1
+        assert db.create_submission("submit-leaderboard", "test.py", 123, "code", now)
+
+
+def test_daily_submission_limit_concurrent_last_slot(database, submit_leaderboard):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    with database as db:
+        db.create_submission("submit-leaderboard", "test.py", 123, "code", now)
+        db.cursor.execute("UPDATE leaderboard.user_info SET daily_submission_count = 99 WHERE id = '123'")
+        db.connection.commit()
+
+    barrier = Barrier(2)
+
+    def submit():
+        with leaderboard_db.LeaderboardDB(database.url, database.ssl_mode) as db:
+            barrier.wait(timeout=10)
+            try:
+                db.create_submission("submit-leaderboard", "test.py", 123, "code", now)
+                return "accepted"
+            except KernelBotError as error:
+                assert error.http_code == 429
+                return "limited"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(lambda _: submit(), range(2))) == ["accepted", "limited"]
+    with database as db:
+        db.cursor.execute("SELECT daily_submission_count FROM leaderboard.user_info WHERE id = '123'")
+        assert db.cursor.fetchone()[0] == 100
 
 
 def test_set_rate_limit(database, submit_leaderboard):
