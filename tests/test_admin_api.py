@@ -1,12 +1,15 @@
 """Tests for admin API endpoints."""
 
 import datetime
+import json
+from types import MethodType
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from libkernelbot.launchers import RunnerQueueStatus
+from libkernelbot.utils import KernelBotError
 
 
 @pytest.fixture
@@ -602,6 +605,74 @@ class TestAdminSubmissions:
             "deleted_submissions": 3,
         }
         mock_backend.db.delete_submissions_for_user.assert_called_once_with(765, "Borui Xu")
+
+
+@pytest.fixture
+def daily_limited_backend(mock_backend):
+    mock_backend.accepts_jobs = True
+    db = mock_backend.db
+    db.__enter__.return_value = db
+    db.__exit__.return_value = None
+    user = {"user_id": "123", "user_name": "daily_limited_user", "id_type": "cli"}
+    db.validate_identity.return_value = user
+    db.validate_cli_id.return_value = user
+    db.get_leaderboard.return_value = {
+        "task": MagicMock(),
+        "secret_seed": 12345,
+        "deadline": datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1),
+        "name": "test-lb",
+        "gpu_types": ["B200"],
+        "visibility": "public",
+    }
+    db.get_leaderboard_gpu_types.return_value = ["B200"]
+    db.is_user_banned.return_value = False
+    db.check_rate_limit.return_value = None
+    db.create_submission.side_effect = KernelBotError(
+        "Daily submission limit exceeded: 100 submissions per day.", code=429
+    )
+    return mock_backend
+
+
+@pytest.mark.parametrize("prefix", ["/submission", "/admin/submission"])
+def test_daily_limit_rejects_before_enqueue(
+    test_client, daily_limited_backend, mock_background_manager, prefix
+):
+    response = test_client.post(
+        f"{prefix}/test-lb/B200/test",
+        headers={"Authorization": "Bearer test_token", "X-Popcorn-Cli-Id": "cli-token"},
+        files={"file": ("submission.py", b"print('ok')", "text/x-python")},
+    )
+
+    assert response.status_code == 429
+    assert "100 submissions per day" in response.json()["detail"]
+    daily_limited_backend.db.create_submission.assert_called_once()
+    daily_limited_backend.db.upsert_submission_job_status.assert_not_called()
+    mock_background_manager.enqueue.assert_not_awaited()
+    daily_limited_backend.get_runner_queue_status.assert_not_called()
+
+
+def test_streamed_daily_limit_preserves_429(
+    test_client, daily_limited_backend, mock_background_manager
+):
+    from libkernelbot.backend import KernelBackend
+
+    # Exercise the real submission entry point; the database rejects before any GPU work.
+    daily_limited_backend.submit_full = MethodType(KernelBackend.submit_full, daily_limited_backend)
+    response = test_client.post(
+        "/test-lb/B200/test",
+        headers={"X-Popcorn-Cli-Id": "cli-token"},
+        files={"file": ("submission.py", b"print('ok')", "text/x-python")},
+    )
+
+    assert response.status_code == 200  # SSE headers precede the submission result.
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    errors = [event for event in events if event.get("status") == "error"]
+    assert len(errors) == 1
+    assert errors[0]["status_code"] == 429
+    assert "100 submissions per day" in errors[0]["detail"]
+    daily_limited_backend.db.create_submission.assert_called_once()
+    daily_limited_backend.submit_leaderboard.assert_not_called()
+    mock_background_manager.enqueue.assert_not_awaited()
 
 
 class TestAdminLeaderboards:

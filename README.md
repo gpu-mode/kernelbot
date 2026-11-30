@@ -6,6 +6,11 @@ Backend service for the GPU Mode kernel competition platform.
 
 **For problem authors:** See [reference-kernels](https://github.com/gpu-mode/reference-kernels) for problem configuration and examples.
 
+Each user can submit up to **100 jobs per Pacific calendar day**, shared across all
+leaderboards, GPUs, and submission modes. The allowance resets at midnight Pacific
+time. Accepted submissions count even if evaluation fails or the submission is
+deleted. Existing per-leaderboard hourly limits also apply.
+
 ## Local Development
 
 ### Prerequisites
