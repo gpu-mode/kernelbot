@@ -38,6 +38,12 @@ yoyo apply src/migrations -d postgresql://user:password@localhost/clusterdev
 
 See [docs/database.md](docs/database.md) for migration patterns and creating new migrations.
 
+Users can change their display name up to three times total through `popcorn rename "New Name"`.
+The name applies to all past and future submissions. Invalid requests and requests to keep the
+same name do not use a change. `PATCH /user/profile` accepts `{"display_name": "New Name"}`
+using existing CLI authentication and returns the saved name and remaining changes.
+Names are trimmed and must contain 1–32 printable characters.
+
 For production incident triage, see [docs/production-debugging.md](docs/production-debugging.md).
 For nightly end-to-end kernel checks, see
 [docs/application-validation.md](docs/application-validation.md).

@@ -24,6 +24,7 @@ from libkernelbot.utils import (
 logger = setup_logging(__name__)
 
 DAILY_SUBMISSION_LIMIT = 100
+DISPLAY_NAME_CHANGE_LIMIT = 3
 
 
 class LeaderboardDB:
@@ -270,6 +271,54 @@ class LeaderboardDB:
             self.connection.rollback()
             logger.exception("Error validating %s %s", human_label, identifier, exc_info=e)
             raise KernelBotError(f"Error validating {human_label}") from e
+
+    def rename_user(self, user_id: str, display_name: str) -> dict:
+        display_name = display_name.strip()
+        if not 1 <= len(display_name) <= 32 or not display_name.isprintable():
+            raise KernelBotError("Display name must be 1–32 printable characters.", code=400)
+
+        try:
+            # Serialize concurrent requests against the user's lifetime allowance.
+            self.cursor.execute(
+                """
+                SELECT user_name, display_name_changes
+                FROM leaderboard.user_info WHERE id = %s FOR UPDATE
+                """,
+                (user_id,),
+            )
+            row = self.cursor.fetchone()
+            if row is None:
+                raise KernelBotError("User not found.", code=404)
+            current_name, changes = row
+            if display_name != current_name:
+                if changes >= DISPLAY_NAME_CHANGE_LIMIT:
+                    raise KernelBotError(
+                        "Display name change limit reached: you can change your name 3 times total.",
+                        code=403,
+                    )
+                self.cursor.execute(
+                    """
+                    UPDATE leaderboard.user_info
+                    SET user_name = %s, display_name_changes = display_name_changes + 1
+                    WHERE id = %s
+                    """,
+                    (display_name, user_id),
+                )
+                changes += 1
+            # Historical submissions join this row by user_id, so their names update too.
+            self.connection.commit()
+            return {
+                "user_id": user_id,
+                "display_name": display_name,
+                "renames_remaining": DISPLAY_NAME_CHANGE_LIMIT - changes,
+            }
+        except KernelBotError:
+            self.connection.rollback()
+            raise
+        except psycopg2.Error as e:
+            self.connection.rollback()
+            logger.exception("Could not change display name for user %s", user_id)
+            raise KernelBotError("Could not change display name. Please try again.", code=500) from e
 
     def create_submission(
         self,
