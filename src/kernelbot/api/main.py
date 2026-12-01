@@ -10,6 +10,7 @@ from typing import Annotated, Any, Optional
 
 from fastapi import Depends, FastAPI, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, StrictStr
 
 from kernelbot.env import env
 from libkernelbot.application_validation import ApplicationValidationService
@@ -265,6 +266,24 @@ def enforce_leaderboard_access(db, leaderboard_name: str, user_info: Optional[di
             raise HTTPException(status_code=403, detail="You do not have access to this leaderboard")
 
 
+class DisplayNameUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: StrictStr
+
+
+@app.patch("/user/profile")
+async def rename_user(
+    payload: DisplayNameUpdate,
+    user_info: Annotated[dict, Depends(validate_cli_header)],
+    db_context=Depends(get_db),
+) -> dict:
+    try:
+        with db_context as db:
+            return db.rename_user(user_info["user_id"], payload.display_name)
+    except KernelBotError as e:
+        raise HTTPException(status_code=e.http_code, detail=str(e)) from e
+
+
 @app.get("/auth/init")
 async def auth_init(provider: str, db_context=Depends(get_db)) -> dict:
     if provider not in ["discord", "github"]:
@@ -373,6 +392,7 @@ async def cli_auth(auth_provider: str, code: str, state: str, db_context=Depends
                 db.reset_user_from_cli(user_id, cli_id, auth_provider)
             else:
                 db.create_user_from_cli(user_id, user_name, cli_id, auth_provider)
+            user_name = db.get_user_from_id(user_id)
 
     except AttributeError as e:
         raise HTTPException(
