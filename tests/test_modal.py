@@ -1,3 +1,4 @@
+import asyncio
 import os
 import pprint
 import subprocess
@@ -12,6 +13,26 @@ from libkernelbot.consts import GPU_TO_SM, ModalGPU, SubmissionMode, get_gpu_by_
 from libkernelbot.launchers import ModalLauncher
 from libkernelbot.report import RunProgressReporter
 from libkernelbot.task import build_task_config, make_task_definition
+
+
+def _make_mock_function(
+    result=None,
+    *,
+    get_side_effect=None,
+    cancel_side_effect=None,
+    stats=None,
+    stats_side_effect=None,
+    call_id: str = "fc-test",
+):
+    call = MagicMock()
+    call.object_id = call_id
+    call.get.aio = AsyncMock(return_value=result, side_effect=get_side_effect)
+    call.cancel.aio = AsyncMock(side_effect=cancel_side_effect)
+
+    function = MagicMock()
+    function.spawn.aio = AsyncMock(return_value=call)
+    function.get_current_stats.aio = AsyncMock(return_value=stats, side_effect=stats_side_effect)
+    return function, call
 
 
 class MockProgressReporter(RunProgressReporter):
@@ -33,9 +54,8 @@ class MockProgressReporter(RunProgressReporter):
 async def test_modal_submission_uses_native_async_api():
     launcher = ModalLauncher(add_include_dirs=["/extra/include"])
     reporter = MockProgressReporter()
-    function = MagicMock()
     expected = object()
-    function.remote.aio = AsyncMock(return_value=expected)
+    function, call = _make_mock_function(expected)
     config = {"lang": "cu"}
 
     with patch("libkernelbot.launchers.modal.modal.Function.from_name", return_value=function):
@@ -43,18 +63,163 @@ async def test_modal_submission_uses_native_async_api():
 
     assert result is expected
     assert config["include_dirs"] == ["/extra/include"]
-    function.remote.aio.assert_awaited_once_with(config=config)
+    function.spawn.aio.assert_awaited_once_with(config=config)
+    call.get.aio.assert_awaited_once_with()
+    call.cancel.aio.assert_not_awaited()
     function.remote.assert_not_called()
     assert reporter.messages == ["⏳ Waiting for Modal run to finish..."]
     assert reporter.updates == ["✅ Waiting for modal run to finish... Done"]
 
 
 @pytest.mark.asyncio
+async def test_modal_submission_cancels_remote_call_on_timeout():
+    launcher = ModalLauncher(add_include_dirs=[])
+    reporter = MockProgressReporter()
+    started = asyncio.Event()
+
+    async def hang():
+        started.set()
+        await asyncio.Future()
+
+    function, call = _make_mock_function(get_side_effect=hang)
+    config = {"lang": "cu"}
+
+    with patch("libkernelbot.launchers.modal.modal.Function.from_name", return_value=function):
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(
+                launcher.run_submission(config, get_gpu_by_name("L4"), reporter),
+                timeout=0.05,
+            )
+
+    assert started.is_set()
+    function.spawn.aio.assert_awaited_once_with(config=config)
+    call.cancel.aio.assert_awaited_once_with(terminate_containers=True)
+
+
+@pytest.mark.asyncio
+async def test_modal_submission_cancels_remote_call_on_task_cancellation():
+    launcher = ModalLauncher(add_include_dirs=[])
+    reporter = MockProgressReporter()
+    started = asyncio.Event()
+
+    async def hang():
+        started.set()
+        await asyncio.Future()
+
+    function, call = _make_mock_function(get_side_effect=hang)
+    config = {"lang": "cu"}
+
+    with patch("libkernelbot.launchers.modal.modal.Function.from_name", return_value=function):
+        task = asyncio.create_task(
+            launcher.run_submission(config, get_gpu_by_name("L4"), reporter)
+        )
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    call.cancel.aio.assert_awaited_once_with(terminate_containers=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_mode", ["error", "timeout"])
+async def test_modal_submission_cancellation_survives_cancel_rpc_failure(cancel_mode):
+    launcher = ModalLauncher(add_include_dirs=[], cancel_timeout_seconds=0.05)
+    reporter = MockProgressReporter()
+    started = asyncio.Event()
+
+    async def hang():
+        started.set()
+        await asyncio.Future()
+
+    if cancel_mode == "error":
+        cancel_side_effect = RuntimeError("modal cancel rpc failed")
+    else:
+        async def slow_cancel(*, terminate_containers: bool):
+            await asyncio.Future()
+
+        cancel_side_effect = slow_cancel
+
+    function, call = _make_mock_function(
+        get_side_effect=hang,
+        cancel_side_effect=cancel_side_effect,
+    )
+
+    with patch("libkernelbot.launchers.modal.modal.Function.from_name", return_value=function):
+        task = asyncio.create_task(
+            launcher.run_submission({"lang": "cu"}, get_gpu_by_name("L4"), reporter)
+        )
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    call.cancel.aio.assert_awaited_once_with(terminate_containers=True)
+
+
+@pytest.mark.asyncio
+async def test_modal_submission_does_not_cancel_on_remote_exception():
+    launcher = ModalLauncher(add_include_dirs=[])
+    reporter = MockProgressReporter()
+    function, call = _make_mock_function(get_side_effect=RuntimeError("remote boom"))
+
+    with patch("libkernelbot.launchers.modal.modal.Function.from_name", return_value=function):
+        with pytest.raises(RuntimeError, match="remote boom"):
+            await launcher.run_submission({"lang": "cu"}, get_gpu_by_name("L4"), reporter)
+
+    call.cancel.aio.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_modal_cpu_compile_timeout_cancels_remote_call_and_falls_back(monkeypatch):
+    launcher = ModalLauncher(add_include_dirs=[])
+    reporter = MockProgressReporter()
+    expected = object()
+    compile_started = asyncio.Event()
+
+    async def hang_compile():
+        compile_started.set()
+        await asyncio.Future()
+
+    cpu_fn, cpu_call = _make_mock_function(get_side_effect=hang_compile, call_id="fc-cpu")
+    gpu_fn, gpu_call = _make_mock_function(expected, call_id="fc-gpu")
+    config = {
+        "lang": "py",
+        "sources": {
+            "submission.py": "from torch.utils.cpp_extension import load_inline",
+        },
+    }
+
+    # Trigger asyncio.wait_for timeout after ~0.05s (Timeout.COMPILE + 60).
+    monkeypatch.setattr(
+        "libkernelbot.launchers.modal.Timeout",
+        SimpleNamespace(COMPILE=-59.95),
+    )
+
+    def lookup(app_name, name):
+        if name == "compile_python_submission":
+            return cpu_fn
+        return gpu_fn
+
+    with patch("libkernelbot.launchers.modal.modal.Function.from_name", side_effect=lookup):
+        result = await launcher.run_submission(config, get_gpu_by_name("L4"), reporter)
+
+    assert compile_started.is_set()
+    assert result is expected
+    cpu_call.cancel.aio.assert_awaited_once_with(terminate_containers=True)
+    gpu_fn.spawn.aio.assert_awaited_once()
+    assert (
+        gpu_fn.spawn.aio.call_args.kwargs["config"]["cpu_compile"]["info"]["status"]
+        == "fallback"
+    )
+    gpu_call.cancel.aio.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_modal_validation_uses_b200_validation_function():
     launcher = ModalLauncher(add_include_dirs=[])
-    function = MagicMock()
     expected = {"status": "completed", "result": {"fully_validated": True}}
-    function.remote.aio = AsyncMock(return_value=expected)
+    function, call = _make_mock_function(expected)
     config = {"version": "v1"}
 
     with patch(
@@ -71,36 +236,143 @@ async def test_modal_validation_uses_b200_validation_function():
         "discord-bot-runner",
         "run_validation_script_b200",
     )
-    function.remote.aio.assert_awaited_once_with(config=config)
+    function.spawn.aio.assert_awaited_once_with(config=config)
+    call.get.aio.assert_awaited_once_with()
+    call.cancel.aio.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_modal_validation_cancels_remote_call_on_cancellation():
+    launcher = ModalLauncher(add_include_dirs=[])
+    started = asyncio.Event()
+
+    async def hang():
+        started.set()
+        await asyncio.Future()
+
+    function, call = _make_mock_function(get_side_effect=hang)
+
+    with patch("libkernelbot.launchers.modal.modal.Function.from_name", return_value=function):
+        task = asyncio.create_task(
+            launcher.run_validation({"version": "v1"}, get_gpu_by_name("B200"))
+        )
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    call.cancel.aio.assert_awaited_once_with(terminate_containers=True)
 
 
 @pytest.mark.asyncio
 async def test_modal_queue_status_uses_function_stats():
     launcher = ModalLauncher(add_include_dirs=[])
-    function = MagicMock()
-    function.get_current_stats.return_value = SimpleNamespace(
-        backlog=5,
-        num_total_runners=2,
+    function, _ = _make_mock_function(
+        stats=SimpleNamespace(backlog=5, num_total_runners=2)
     )
 
-    with patch("libkernelbot.launchers.modal.modal.Function.from_name", return_value=function):
+    with patch(
+        "libkernelbot.launchers.modal.modal.Function.from_name",
+        return_value=function,
+    ) as from_name:
         status = await launcher.get_queue_status(get_gpu_by_name("B200"), {"lang": "cu"})
 
+    from_name.assert_called_once_with("discord-bot-runner", "run_cuda_script_b200")
     assert status.runner == "Modal"
     assert status.gpu == "B200"
     assert status.queued_jobs == 5
+    assert status.running_jobs is None
     assert status.available_runners == 2
+    assert status.status == "available"
 
 
 @pytest.mark.asyncio
-async def test_modal_queue_status_reports_unavailable_on_error():
+@pytest.mark.parametrize("config", [None, {}])
+async def test_modal_queue_status_aggregates_pytorch_and_cuda_when_lang_missing(config):
+    launcher = ModalLauncher(add_include_dirs=[])
+    both_entered = asyncio.Event()
+    entered: list[str] = []
+
+    def make_stats_coro(name: str, stats):
+        async def _stats():
+            entered.append(name)
+            if len(entered) == 2:
+                both_entered.set()
+            await asyncio.wait_for(both_entered.wait(), timeout=1.0)
+            return stats
+
+        return _stats
+
+    py_fn, _ = _make_mock_function(
+        stats_side_effect=make_stats_coro(
+            "run_pytorch_script_l4",
+            SimpleNamespace(backlog=103, num_running_inputs=4, num_total_runners=4),
+        )
+    )
+    cu_fn, _ = _make_mock_function(
+        stats_side_effect=make_stats_coro(
+            "run_cuda_script_l4",
+            SimpleNamespace(backlog=2, num_running_inputs=1, num_total_runners=2),
+        )
+    )
+    functions = {
+        "run_pytorch_script_l4": py_fn,
+        "run_cuda_script_l4": cu_fn,
+    }
+
+    with patch(
+        "libkernelbot.launchers.modal.modal.Function.from_name",
+        side_effect=lambda app, name: functions[name],
+    ):
+        status = await launcher.get_queue_status(get_gpu_by_name("L4"), config)
+
+    assert set(entered) == {"run_pytorch_script_l4", "run_cuda_script_l4"}
+    assert status.runner == "Modal"
+    assert status.gpu == "L4"
+    assert status.queued_jobs == 105
+    assert status.running_jobs == 5
+    assert status.available_runners == 6
+    assert status.status == "available"
+    assert status.error is None
+
+
+@pytest.mark.asyncio
+async def test_modal_queue_status_tolerates_partial_failure_when_aggregating():
+    launcher = ModalLauncher(add_include_dirs=[])
+    py_fn, _ = _make_mock_function(
+        stats=SimpleNamespace(backlog=103, num_running_inputs=3, num_total_runners=4)
+    )
+    cu_fn, _ = _make_mock_function(stats_side_effect=RuntimeError("cuda function missing"))
+    functions = {
+        "run_pytorch_script_l4": py_fn,
+        "run_cuda_script_l4": cu_fn,
+    }
+
+    with patch(
+        "libkernelbot.launchers.modal.modal.Function.from_name",
+        side_effect=lambda app, name: functions[name],
+    ):
+        status = await launcher.get_queue_status(get_gpu_by_name("L4"))
+
+    assert status.runner == "Modal"
+    assert status.gpu == "L4"
+    assert status.queued_jobs == 103
+    assert status.running_jobs == 3
+    assert status.available_runners == 4
+    assert status.status == "available"
+    assert status.error is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("config", [{"lang": "cu"}, None, {}])
+async def test_modal_queue_status_reports_unavailable_on_error(config):
     launcher = ModalLauncher(add_include_dirs=[])
 
     with patch(
         "libkernelbot.launchers.modal.modal.Function.from_name",
         side_effect=RuntimeError("modal unavailable"),
     ):
-        status = await launcher.get_queue_status(get_gpu_by_name("B200"), {"lang": "cu"})
+        status = await launcher.get_queue_status(get_gpu_by_name("B200"), config)
 
     assert status.runner == "Modal"
     assert status.queued_jobs is None

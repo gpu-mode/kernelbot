@@ -2,13 +2,14 @@
 
 import datetime
 import json
-from types import MethodType
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from libkernelbot.launchers import RunnerQueueStatus
+from libkernelbot.backend import KernelBackend
+from libkernelbot.launchers import ModalLauncher, RunnerQueueStatus
 from libkernelbot.utils import KernelBotError
 
 
@@ -206,6 +207,43 @@ class TestRunnerQueue:
             "queued_jobs": 6,
             "running_jobs": None,
             "available_runners": 1,
+            "status": "available",
+            "error": None,
+        }
+
+    def test_get_runner_queue_aggregates_modal_pytorch_and_cuda(self, test_client, mock_backend):
+        """GET /runner_queue/{gpu_type} aggregates both pytorch and cuda Modal functions."""
+        real_backend = object.__new__(KernelBackend)
+        real_backend.launcher_map = {}
+        real_backend.register_launcher(ModalLauncher(add_include_dirs=[]))
+        mock_backend.get_runner_queue_status = real_backend.get_runner_queue_status
+
+        py_fn = MagicMock()
+        py_fn.get_current_stats.aio = AsyncMock(
+            return_value=SimpleNamespace(backlog=103, num_running_inputs=4, num_total_runners=4)
+        )
+        cu_fn = MagicMock()
+        cu_fn.get_current_stats.aio = AsyncMock(
+            return_value=SimpleNamespace(backlog=0, num_running_inputs=0, num_total_runners=1)
+        )
+        functions = {
+            "run_pytorch_script_l4": py_fn,
+            "run_cuda_script_l4": cu_fn,
+        }
+
+        with patch(
+            "libkernelbot.launchers.modal.modal.Function.from_name",
+            side_effect=lambda app, name: functions[name],
+        ):
+            response = test_client.get("/runner_queue/L4")
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "runner": "Modal",
+            "gpu": "L4",
+            "queued_jobs": 103,
+            "running_jobs": 4,
+            "available_runners": 5,
             "status": "available",
             "error": None,
         }
