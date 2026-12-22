@@ -60,12 +60,21 @@ def test_only_python_load_inline_submissions_are_candidates(config):
     assert not should_precompile({**config, "sources": {"submission.py": "import triton"}})
 
 
+def _mock_modal_function(return_value=None, *, side_effect=None):
+    call = MagicMock()
+    call.object_id = "fc-test"
+    call.get.aio = AsyncMock(return_value=return_value, side_effect=side_effect)
+    call.cancel.aio = AsyncMock()
+    function = MagicMock()
+    function.spawn.aio = AsyncMock(return_value=call)
+    return function, call
+
+
 @pytest.mark.asyncio
 async def test_launcher_compiles_before_gpu_and_leaves_input_config_unchanged(config, result):
-    cpu, gpu = MagicMock(), MagicMock()
     packet = {"artifacts": {"module": b"binary"}, "info": {"status": "compiled"}}
-    cpu.remote.aio = AsyncMock(return_value=packet)
-    gpu.remote.aio = AsyncMock(return_value=result)
+    cpu, _ = _mock_modal_function(return_value=packet)
+    gpu, _ = _mock_modal_function(return_value=result)
     order = []
 
     def lookup(app, name):
@@ -73,7 +82,7 @@ async def test_launcher_compiles_before_gpu_and_leaves_input_config_unchanged(co
         order.append(name)
         if name == "compile_python_submission":
             return cpu
-        cpu.remote.aio.assert_awaited_once_with(config=config)
+        cpu.spawn.aio.assert_awaited_once_with(config=config)
         return gpu
 
     with patch("modal.Function.from_name", side_effect=lookup):
@@ -85,29 +94,29 @@ async def test_launcher_compiles_before_gpu_and_leaves_input_config_unchanged(co
     assert actual is result
     assert order == ["compile_python_submission", "run_pytorch_script_t4"]
     assert "cpu_compile" not in config
-    gpu.remote.aio.assert_awaited_once_with(config={**config, "cpu_compile": packet})
+    gpu.spawn.aio.assert_awaited_once_with(config={**config, "cpu_compile": packet})
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", [RuntimeError("old deployment"), TimeoutError("CPU timed out")])
 async def test_cpu_service_failure_still_runs_gpu(config, result, error):
-    cpu, gpu = MagicMock(), MagicMock()
-    cpu.remote.aio = AsyncMock(side_effect=error)
-    gpu.remote.aio = AsyncMock(return_value=result)
+    cpu, cpu_call = _mock_modal_function(side_effect=error)
+    gpu, _ = _mock_modal_function(return_value=result)
     with patch("modal.Function.from_name", side_effect=[cpu, gpu]):
         actual = await ModalLauncher([]).run_submission(config, get_gpu_by_name("T4"), AsyncMock())
     assert actual is result
-    assert gpu.remote.aio.call_args.kwargs["config"]["cpu_compile"]["info"]["status"] == "fallback"
+    cpu_call.cancel.aio.assert_not_awaited()
+    assert gpu.spawn.aio.call_args.kwargs["config"]["cpu_compile"]["info"]["status"] == "fallback"
 
 
 @pytest.mark.asyncio
 async def test_cancellation_does_not_launch_gpu(config):
-    cpu = MagicMock()
-    cpu.remote.aio = AsyncMock(side_effect=asyncio.CancelledError())
+    cpu, cpu_call = _mock_modal_function(side_effect=asyncio.CancelledError())
     with patch("modal.Function.from_name", return_value=cpu) as lookup:
         with pytest.raises(asyncio.CancelledError):
             await ModalLauncher([]).run_submission(config, get_gpu_by_name("T4"), AsyncMock())
     assert lookup.call_count == 1
+    cpu_call.cancel.aio.assert_awaited_once_with(terminate_containers=True)
 
 
 @pytest.mark.asyncio
@@ -119,12 +128,11 @@ async def test_ordinary_python_or_operator_disable_bypasses_cpu(
         monkeypatch.setenv("KERNELBOT_CPU_COMPILE", "0")
     else:
         config["sources"]["submission.py"] = "import torch"
-    gpu = MagicMock()
-    gpu.remote.aio = AsyncMock(return_value=result)
+    gpu, _ = _mock_modal_function(return_value=result)
     with patch("modal.Function.from_name", return_value=gpu) as lookup:
         await ModalLauncher([]).run_submission(config, get_gpu_by_name("T4"), AsyncMock())
     lookup.assert_called_once_with("discord-bot-runner", "run_pytorch_script_t4")
-    gpu.remote.aio.assert_awaited_once_with(config=config)
+    gpu.spawn.aio.assert_awaited_once_with(config=config)
 
 
 @pytest.mark.parametrize(
