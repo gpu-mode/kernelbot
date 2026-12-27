@@ -6,23 +6,22 @@
 |---------------------------------------------------- | -------: | -------: | ------: | --------: |
 | src/libkernelbot/\_\_init\_\_.py                    |        0 |        0 |    100% |           |
 | src/libkernelbot/application\_validation.py         |      141 |       50 |     65% |26, 42-45, 51-61, 64-71, 81, 89, 108-119, 122-124, 147, 150, 161, 169, 175, 203-223, 244, 249, 317-325 |
-| src/libkernelbot/backend.py                         |      109 |       15 |     86% |43-44, 70, 119-126, 261, 268-270, 300-302 |
+| src/libkernelbot/backend.py                         |      107 |       14 |     87% |43-44, 70, 119-126, 258-260, 290-292 |
 | src/libkernelbot/background\_submission\_manager.py |      266 |       58 |     78% |39, 41-43, 45, 48, 50, 55, 64-70, 85-86, 89, 99, 111, 172-173, 183, 256-257, 261-271, 288-289, 335-342, 354-356, 365-367, 370-373, 387-392, 419-421, 438-439, 458-459 |
-| src/libkernelbot/consts.py                          |       71 |        1 |     99% |        50 |
+| src/libkernelbot/consts.py                          |       75 |        1 |     99% |        50 |
 | src/libkernelbot/db\_types.py                       |       15 |        1 |     93% |         7 |
 | src/libkernelbot/hf\_export.py                      |       77 |        4 |     95% |62, 84, 150, 179 |
 | src/libkernelbot/inline\_artifacts.py               |      151 |        5 |     97% |36, 52, 68, 140, 190 |
 | src/libkernelbot/kernelguard.py                     |       97 |       44 |     55% |46-48, 52-53, 57-58, 66-71, 75-78, 82-118, 128, 156-159 |
 | src/libkernelbot/leaderboard\_db.py                 |      550 |       80 |     85% |69, 104, 291, 484-494, 768, 815-816, 867, 902-903, 914-929, 948-949, 998, 1030, 1042, 1070, 1260-1262, 1276, 1365-1390, 1606-1625, 1805-1829, 1841-1880, 1895, 1915-1922, 1956-1966, 1974-1984, 1992-2001, 2024 |
 | src/libkernelbot/problem\_sync.py                   |      128 |      105 |     18% |72-101, 121-206, 235-302 |
-| src/libkernelbot/profiling.py                       |       26 |        1 |     96% |        33 |
 | src/libkernelbot/python\_precompile.py              |      124 |       20 |     84% |30, 32, 52, 55, 83, 88-105, 121-123, 164, 169 |
 | src/libkernelbot/report.py                          |      269 |        9 |     97% |75, 326, 345, 356, 395, 422, 429-430, 437 |
-| src/libkernelbot/submission.py                      |      152 |       15 |     90% |19, 60, 78-83, 90, 115-122 |
+| src/libkernelbot/submission.py                      |      150 |        7 |     95% |24, 64, 82-87, 94 |
 | src/libkernelbot/task.py                            |      131 |        8 |     94% |37, 79, 134, 139-141, 184, 247 |
 | src/libkernelbot/utils.py                           |      104 |       11 |     89% |49-50, 64-69, 89-91 |
 | src/libkernelbot/validation\_runtime.py             |       62 |        8 |     87% |37, 49, 54, 70, 72, 74, 111-112 |
-| **TOTAL**                                           | **2473** |  **435** | **82%** |           |
+| **TOTAL**                                           | **2447** |  **425** | **83%** |           |
 
 
 ## Setup coverage badge
