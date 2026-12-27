@@ -5,7 +5,11 @@ from fastapi import HTTPException, UploadFile
 
 from kernelbot.env import env
 from libkernelbot.backend import KernelBackend
-from libkernelbot.consts import SubmissionMode
+from libkernelbot.consts import (
+    MODAL_PROFILING_DISABLED_ERROR,
+    SubmissionMode,
+    is_modal_gpu,
+)
 from libkernelbot.kernelguard import KernelGuardRejected
 from libkernelbot.leaderboard_db import LeaderboardDB
 from libkernelbot.report import (
@@ -148,6 +152,8 @@ async def _run_submission(
 ):
     try:
         req = prepare_submission(submission, backend, mode)
+    except KernelBotError as e:
+        raise HTTPException(status_code=e.http_code, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -228,6 +234,9 @@ async def to_submit_info(
             status_code=400,
             detail=f"Submission mode '{submission_mode}' is not supported for this endpoint",
         )
+
+    if submission_mode_enum == SubmissionMode.PROFILE and is_modal_gpu(gpu_type):
+        raise HTTPException(status_code=503, detail=MODAL_PROFILING_DISABLED_ERROR)
 
     try:
         with db_context as db:

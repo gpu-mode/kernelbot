@@ -4,11 +4,17 @@ import time
 
 import modal
 
-from libkernelbot.consts import GPU, ModalGPU, Timeout
+from libkernelbot.consts import (
+    GPU,
+    MODAL_PROFILING_DISABLED_ERROR,
+    ModalGPU,
+    SubmissionMode,
+    Timeout,
+)
 from libkernelbot.python_precompile import should_precompile
 from libkernelbot.report import RunProgressReporter
 from libkernelbot.run_eval import FullResult
-from libkernelbot.utils import setup_logging
+from libkernelbot.utils import KernelBotError, setup_logging
 
 from .launcher import Launcher, RunnerQueueStatus
 
@@ -66,6 +72,8 @@ class ModalLauncher(Launcher):
     async def run_submission(
         self, config: dict, gpu_type: GPU, status: RunProgressReporter
     ) -> FullResult:
+        if config.get("mode") == SubmissionMode.PROFILE.value:
+            raise KernelBotError(MODAL_PROFILING_DISABLED_ERROR, code=503)
         if config["lang"] == "cu":
             config["include_dirs"] = config.get("include_dirs", []) + self.additional_include_dirs
         func_name = self._function_name(config, gpu_type)

@@ -7,10 +7,15 @@ from typing import Optional, Union
 
 from better_profanity import profanity
 
-from libkernelbot.consts import RankCriterion, SubmissionMode, get_mode_category
+from libkernelbot.consts import (
+    MODAL_PROFILING_DISABLED_ERROR,
+    RankCriterion,
+    SubmissionMode,
+    get_mode_category,
+    is_modal_gpu,
+)
 from libkernelbot.db_types import RunItem, SubmissionItem
 from libkernelbot.leaderboard_db import LeaderboardDB, LeaderboardItem
-from libkernelbot.profiling import ProfileOptions
 from libkernelbot.run_eval import FullResult
 from libkernelbot.task import LeaderboardTask
 from libkernelbot.utils import KernelBotError, format_time, setup_logging
@@ -32,7 +37,6 @@ class SubmissionRequest:
     gpus: Union[None, str, list]
     leaderboard: Optional[str]
     identity_type: Optional[str] = None
-    profile_options: dict | None = None
 
 
 @dataclasses.dataclass
@@ -111,15 +115,16 @@ def prepare_submission(  # noqa: C901
     elif len(task_gpus) == 1:
         req.gpus = task_gpus
 
-    if req.profile_options is not None:
-        if mode != SubmissionMode.PROFILE:
-            raise KernelBotError("Profile options require profile mode")
-        try:
-            options = ProfileOptions(**req.profile_options)
-            options.validate_task(leaderboard["task"].benchmarks, leaderboard["task"].multi_gpu)
-            req.profile_options = options.to_dict()
-        except (ValueError, TypeError) as error:
-            raise KernelBotError(str(error)) from error
+    if mode == SubmissionMode.PROFILE:
+        if req.gpus is not None:
+            if any(is_modal_gpu(g) for g in req.gpus):
+                raise KernelBotError(MODAL_PROFILING_DISABLED_ERROR, code=503)
+        else:
+            task_gpus = [g for g in task_gpus if not is_modal_gpu(g)]
+            if not task_gpus:
+                raise KernelBotError(MODAL_PROFILING_DISABLED_ERROR, code=503)
+            if len(task_gpus) == 1:
+                req.gpus = task_gpus
 
     return ProcessedSubmissionRequest(
         **dataclasses.asdict(req),
