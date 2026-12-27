@@ -2,8 +2,8 @@ from typing import Awaitable, Callable
 
 import discord
 from discord import Interaction, SelectOption, ui
-from discord_utils import send_discord_message
 
+from kernelbot.discord_utils import send_discord_message
 from libkernelbot.utils import KernelBotError
 
 

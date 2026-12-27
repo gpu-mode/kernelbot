@@ -4,67 +4,87 @@ import os
 
 import discord
 import uvicorn
-from api.main import (
+from discord import app_commands
+from discord.ext import commands
+
+from kernelbot.api.main import (
     app,
     init_api,
     init_application_validation_service,
     init_background_submission_manager,
 )
-from cogs.admin_cog import AdminCog
-from cogs.leaderboard_cog import LeaderboardCog
-from cogs.misc_cog import BotManagerCog
-from cogs.top_three_cog import TopThreeCog
-from cogs.verify_run_cog import VerifyRunCog
-from discord import app_commands
-from discord.ext import commands
-from env import env, init_environment
-
+from kernelbot.cogs.admin_cog import AdminCog
+from kernelbot.cogs.leaderboard_cog import LeaderboardCog
+from kernelbot.cogs.misc_cog import BotManagerCog
+from kernelbot.cogs.top_three_cog import TopThreeCog
+from kernelbot.cogs.verify_run_cog import VerifyRunCog
+from kernelbot.env import env, init_environment
 from libkernelbot import consts
 from libkernelbot.application_validation import ApplicationValidationService
 from libkernelbot.backend import KernelBackend
 from libkernelbot.background_submission_manager import BackgroundSubmissionManager
-from libkernelbot.launchers import GitHubLauncher, ModalLauncher
+from libkernelbot.launchers import GitHubLauncher, LocalLauncher, ModalLauncher
 from libkernelbot.utils import setup_logging
 
 logger = setup_logging(__name__)
 
 
-def create_backend(debug_mode: bool = False) -> KernelBackend:
+def create_backend(
+    debug_mode: bool = False,
+    local_runner: bool = False,
+) -> KernelBackend:
     """Create and configure a KernelBackend with launchers."""
     backend = KernelBackend(env=env, debug_mode=debug_mode)
-    backend.register_launcher(ModalLauncher(consts.MODAL_CUDA_INCLUDE_DIRS))
-    backend.register_launcher(
-        GitHubLauncher(env.GITHUB_REPO, env.GITHUB_TOKEN, env.GITHUB_WORKFLOW_BRANCH)
-    )
+    if local_runner:
+        logger.warning(
+            "Registering LocalLauncher for all GPUs; Modal and GitHub runners are disabled."
+        )
+        backend.register_launcher(LocalLauncher())
+    else:
+        backend.register_launcher(ModalLauncher(consts.MODAL_CUDA_INCLUDE_DIRS))
+        backend.register_launcher(
+            GitHubLauncher(env.GITHUB_REPO, env.GITHUB_TOKEN, env.GITHUB_WORKFLOW_BRANCH)
+        )
     return backend
 
 
-def create_uvicorn_server() -> uvicorn.Server:
+def create_uvicorn_server(host: str = "0.0.0.0", port: int | None = None) -> uvicorn.Server:
     """Create uvicorn server with standard config."""
     config = uvicorn.Config(
         app,
-        host="0.0.0.0",
-        port=int(os.environ.get("PORT") or 8000),
+        host=host,
+        port=port if port is not None else int(os.environ.get("PORT") or 8000),
         log_level="info",
         limit_concurrency=None,
     )
     return uvicorn.Server(config)
 
 
-async def run_api_server(backend: KernelBackend):
+async def run_api_server(
+    backend: KernelBackend,
+    *,
+    host: str = "0.0.0.0",
+    port: int | None = None,
+    application_validation_enabled: bool | None = None,
+):
     """Initialize API and run server with background manager."""
     init_api(backend)
     manager = init_background_submission_manager(BackgroundSubmissionManager(backend))
     await manager.start()
+    validation_enabled = (
+        env.APPLICATION_VALIDATION_ENABLED
+        if application_validation_enabled is None
+        else application_validation_enabled
+    )
     validation_service = init_application_validation_service(
         ApplicationValidationService(
             backend,
-            enabled=env.APPLICATION_VALIDATION_ENABLED,
+            enabled=validation_enabled,
         )
     )
     await validation_service.start()
 
-    server = create_uvicorn_server()
+    server = create_uvicorn_server(host=host, port=port)
     try:
         await server.serve()
     finally:
@@ -73,7 +93,7 @@ async def run_api_server(backend: KernelBackend):
 
 
 class ClusterBot(commands.Bot):
-    def __init__(self, debug_mode=False):
+    def __init__(self, debug_mode=False, local_runner: bool = False):
         intents = discord.Intents.default()
         intents.members = True
         intents.message_content = True
@@ -88,7 +108,7 @@ class ClusterBot(commands.Bot):
         self.tree.add_command(self.admin_group)
         self.tree.add_command(self.leaderboard_group)
 
-        self.backend = create_backend(debug_mode=debug_mode)
+        self.backend = create_backend(debug_mode=debug_mode, local_runner=local_runner)
 
     @property
     def leaderboard_db(self):
@@ -255,27 +275,51 @@ class ClusterBot(commands.Bot):
             raise e
 
 
-async def start_api_only(debug_mode: bool = False):
+async def start_api_only(
+    debug_mode: bool = False,
+    local_runner: bool = False,
+    *,
+    host: str = "0.0.0.0",
+    port: int | None = None,
+):
     """Start only the FastAPI server without Discord bot."""
-    backend = create_backend(debug_mode=debug_mode)
-    await run_api_server(backend)
+    backend = create_backend(debug_mode=debug_mode, local_runner=local_runner)
+    validation_enabled = (
+        False
+        if local_runner and "APPLICATION_VALIDATION_ENABLED" not in os.environ
+        else env.APPLICATION_VALIDATION_ENABLED
+    )
+    await run_api_server(
+        backend,
+        host=host,
+        port=port,
+        application_validation_enabled=validation_enabled,
+    )
 
 
-async def start_bot_and_api(debug_mode: bool):
+async def start_bot_and_api(
+    debug_mode: bool,
+    local_runner: bool = False,
+):
     token = env.DISCORD_DEBUG_TOKEN if debug_mode else env.DISCORD_TOKEN
 
     if debug_mode and not token:
         raise ValueError("DISCORD_DEBUG_TOKEN not found")
 
-    bot_instance = ClusterBot(debug_mode=debug_mode)
+    bot_instance = ClusterBot(debug_mode=debug_mode, local_runner=local_runner)
 
     init_api(bot_instance.backend)
     manager = init_background_submission_manager(BackgroundSubmissionManager(bot_instance.backend))
     await manager.start()
+    validation_enabled = (
+        False
+        if local_runner and "APPLICATION_VALIDATION_ENABLED" not in os.environ
+        else env.APPLICATION_VALIDATION_ENABLED
+    )
     validation_service = init_application_validation_service(
         ApplicationValidationService(
             bot_instance.backend,
-            enabled=env.APPLICATION_VALIDATION_ENABLED,
+            enabled=validation_enabled,
         )
     )
     await validation_service.start()
@@ -290,6 +334,7 @@ async def start_bot_and_api(debug_mode: bool):
         await validation_service.stop()
         await manager.stop()
 
+
 def on_unhandled_exception(loop, context):
     logger.exception("Unhandled exception: %s", context["message"], exc_info=context["exception"])
 
@@ -298,21 +343,26 @@ def main():
     parser = argparse.ArgumentParser(description="Run the Discord Cluster Bot")
     parser.add_argument("--debug", action="store_true", help="Run in debug/staging mode")
     parser.add_argument("--api-only", action="store_true", help="Run API server only (no Discord)")
+    parser.add_argument(
+        "--local-runner",
+        action="store_true",
+        help="Run submissions locally through run_eval.run_config without Modal or GitHub Actions",
+    )
     args = parser.parse_args()
 
-    # Initialize environment - skip Discord validation if api-only mode
-    init_environment(skip_discord=args.api_only)
+    # Initialize environment - skip Discord/GitHub validation when not needed
+    init_environment(skip_discord=args.api_only, local_runner=args.local_runner)
 
     if args.api_only:
         logger.info("Starting API server only (no Discord bot)...")
         with asyncio.Runner(debug=args.debug) as runner:
             runner.get_loop().set_exception_handler(on_unhandled_exception)
-            runner.run(start_api_only(debug_mode=args.debug))
+            runner.run(start_api_only(debug_mode=args.debug, local_runner=args.local_runner))
     else:
         logger.info("Starting kernelbot and API server...")
         with asyncio.Runner(debug=args.debug) as runner:
             runner.get_loop().set_exception_handler(on_unhandled_exception)
-            runner.run(start_bot_and_api(args.debug))
+            runner.run(start_bot_and_api(args.debug, local_runner=args.local_runner))
 
 
 if __name__ == "__main__":

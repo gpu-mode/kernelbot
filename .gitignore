@@ -10,5 +10,7 @@ package-lock.json
 reference-kernels/
 yoyo.ini
 .venv
+.local-dev/
+*.egg-info/
 .claude/*
 !.claude/skills/

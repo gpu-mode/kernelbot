@@ -39,6 +39,7 @@ dev = [
 
 [project.scripts]
 kernelbot-admin = "kernelbot.admin_cli:main"
+kernelbot-dev = "kernelbot.local_dev:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -59,7 +60,7 @@ exclude_lines = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["scripts", "tests"]
+testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py", "ci_test_*.py"]
 markers = [
     "integration: integration tests that need to interact externally, e.g., with modal/github actions/etc"

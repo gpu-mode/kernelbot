@@ -13,29 +13,37 @@ deleted. Existing per-leaderboard hourly limits also apply.
 
 ## Local Development
 
+You can run KernelBot end-to-end locally — FastAPI API, background worker
+queue, real `run_eval` subprocess evaluation, scoring, and PostgreSQL — **with
+no GitHub token, Modal account, Discord bot, or Northflank setup**.
+
 ### Prerequisites
 
-- Python 3.11+
-- PostgreSQL
-- A Discord bot application (optional, for Discord integration - see [docs/discord.md](docs/discord.md))
+- Python 3.11+ and [`uv`](https://docs.astral.sh/uv/)
+- Docker **or** local PostgreSQL
 
-### Clone and Install
-
-```bash
-git clone https://github.com/gpu-mode/discord-cluster-manager.git
-cd discord-cluster-manager
-pip install -e .
-```
-
-### Database Setup
-
-Create a local Postgres database and apply migrations:
+### Quick Start
 
 ```bash
-psql -U postgres -c "CREATE DATABASE clusterdev;"
-yoyo apply src/migrations -d postgresql://user:password@localhost/clusterdev
+git clone https://github.com/gpu-mode/kernelbot.git
+cd kernelbot
+uv sync --extra dev
+
+# Starts PostgreSQL (Docker or local Postgres), runs migrations, seeds a dev
+# user + zero-GPU `local_py-dev` leaderboard, and starts the API on :8000
+uv run kernelbot-dev
 ```
 
+Run the built-in end-to-end smoke check at any time:
+
+```bash
+uv run kernelbot-dev --smoke
+```
+
+See [docs/local-dev.md](docs/local-dev.md) for the contributor guide
+(**production vs. local dev** breakdown and what local covers), testing with
+`curl` or `popcorn-cli`, running DB tests with or without Docker, and opting
+into Discord / Modal / GitHub Actions when testing those integrations explicitly.
 See [docs/database.md](docs/database.md) for migration patterns and creating new migrations.
 
 Users can change their display name up to three times total through `popcorn rename "New Name"`.
@@ -47,48 +55,6 @@ Names are trimmed and must contain 1–32 printable characters.
 For production incident triage, see [docs/production-debugging.md](docs/production-debugging.md).
 For nightly end-to-end kernel checks, see
 [docs/application-validation.md](docs/application-validation.md).
-
-### Environment Variables
-
-Create a `.env` file:
-
-```bash
-# Required
-GITHUB_TOKEN=           # GitHub PAT with repo and workflow scopes
-GITHUB_REPO=gpu-mode/discord-cluster-manager
-PROBLEMS_REPO=gpu-mode/reference-kernels
-DATABASE_URL=postgresql://user:password@localhost/clusterdev
-
-# Optional - defaults shown
-GITHUB_WORKFLOW_BRANCH=main
-PROBLEM_DEV_DIR=examples
-DISABLE_SSL=1           # Set for local development
-GITHUB_TOKEN_BACKUP=    # Fallback token for rate limiting
-ADMIN_TOKEN=            # Token for admin API endpoints
-APPLICATION_VALIDATION_ENABLED=true
-
-# Discord bot (only needed if testing Discord integration)
-# See docs/discord.md for setup instructions
-DISCORD_TOKEN=
-DISCORD_DEBUG_TOKEN=
-DISCORD_CLUSTER_STAGING_ID=
-DISCORD_DEBUG_CLUSTER_STAGING_ID=
-
-# CLI OAuth (only needed if running CLI against local instance)
-CLI_DISCORD_CLIENT_ID=
-CLI_DISCORD_CLIENT_SECRET=
-CLI_TOKEN_URL=
-CLI_GITHUB_CLIENT_ID=
-CLI_GITHUB_CLIENT_SECRET=
-```
-
-### Run the Bot
-
-```bash
-python src/kernelbot/main.py --debug
-```
-
-Use `/verifyruns` to test GitHub Actions integration and `/verifydb` to check database connectivity.
 
 ## Adding GPUs to the Cluster
 
