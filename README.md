@@ -18,10 +18,10 @@
 | src/libkernelbot/python\_precompile.py              |      124 |       20 |     84% |30, 32, 52, 55, 83, 88-105, 121-123, 164, 169 |
 | src/libkernelbot/report.py                          |      269 |        9 |     97% |75, 326, 345, 356, 395, 422, 429-430, 437 |
 | src/libkernelbot/submission.py                      |      150 |        7 |     95% |24, 64, 82-87, 94 |
-| src/libkernelbot/task.py                            |      131 |        8 |     94% |37, 79, 134, 139-141, 184, 247 |
+| src/libkernelbot/task.py                            |      131 |        7 |     95% |37, 79, 139-141, 184, 247 |
 | src/libkernelbot/utils.py                           |      104 |       11 |     89% |49-50, 64-69, 89-91 |
 | src/libkernelbot/validation\_runtime.py             |       62 |        8 |     87% |37, 49, 54, 70, 72, 74, 111-112 |
-| **TOTAL**                                           | **2447** |  **425** | **83%** |           |
+| **TOTAL**                                           | **2447** |  **424** | **83%** |           |
 
 
 ## Setup coverage badge
