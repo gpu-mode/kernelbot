@@ -48,9 +48,11 @@ env.APPLICATION_VALIDATION_ENABLED = os.getenv(
 ).lower() in {"1", "true", "yes"}
 
 
-def init_environment(skip_discord: bool = False):
+def init_environment(skip_discord: bool = False, local_runner: bool = False):
     """Validate required environment variables."""
-    required_env_vars = ["GITHUB_TOKEN", "GITHUB_REPO"]
+    required_env_vars = []
+    if not local_runner:
+        required_env_vars.extend(["GITHUB_TOKEN", "GITHUB_REPO"])
     if not skip_discord:
         required_env_vars.append("DISCORD_TOKEN")
     for var in required_env_vars:

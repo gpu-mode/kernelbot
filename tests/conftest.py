@@ -1,15 +1,31 @@
+import os
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
 
-DATABASE_URL = "postgresql://postgres:postgres@localhost:5433/clusterdev"
+DEFAULT_DATABASE_URL = "postgresql://postgres:postgres@localhost:5433/clusterdev"
+DATABASE_URL = os.getenv("KERNELBOT_TEST_DATABASE_URL") or DEFAULT_DATABASE_URL
 
 
 @pytest.fixture(scope="module")
 def docker_compose(project_root: Path):
-    """Start a test database and run migrations"""
+    """Start a test database and run migrations (or reuse KERNELBOT_TEST_DATABASE_URL)."""
+    external_url = os.getenv("KERNELBOT_TEST_DATABASE_URL")
+    if external_url:
+        from yoyo import get_backend, read_migrations
+
+        backend = get_backend(external_url)
+        try:
+            migrations = read_migrations(str(project_root / "src" / "migrations"))
+            with backend.lock():
+                backend.apply_migrations(backend.to_apply(migrations))
+        finally:
+            backend.connection.close()
+        yield
+        return
+
     subprocess.check_call(
         ["docker", "compose", "-f", "docker-compose.test.yml", "up", "-d"], cwd=project_root
     )

@@ -1,0 +1,33 @@
+files:
+  - {"name": "submission.py", "source": "@SUBMISSION@"}
+  - {"name": "reference.py", "source": "reference.py"}
+  - {"name": "eval.py", "source": "eval.py"}
+
+lang: "py"
+
+description: |
+  Zero-GPU pure-Python local development task (vector add).
+  Runs natively through `run_eval.run_config` via `uv run kernelbot-dev`.
+
+gpus:
+  - "B200"
+  - "H100"
+  - "A100"
+  - "MI300"
+
+config:
+  main: "eval.py"
+
+templates:
+  Python: "submission.py"
+
+tests:
+  - {"size": 16, "seed": 42}
+  - {"size": 64, "seed": 1337}
+  - {"size": 128, "seed": 9001}
+
+benchmarks:
+  - {"size": 256, "seed": 1001}
+  - {"size": 1024, "seed": 2002}
+
+ranking_by: "geom"

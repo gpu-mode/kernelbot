@@ -10,6 +10,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -625,7 +626,7 @@ def make_system_info() -> SystemInfo:  # noqa: C901
             )
             info.device_count = info.gpu.count("\n")
             info.runtime = "CUDA"
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, FileNotFoundError):
             # try again for HIP
             try:
                 rocm_info = json.loads(
@@ -638,7 +639,7 @@ def make_system_info() -> SystemInfo:  # noqa: C901
 
                 info.device_count = len(rocm_info)
                 info.runtime = "ROCm"
-            except subprocess.CalledProcessError:
+            except (subprocess.CalledProcessError, FileNotFoundError):
                 # OK, no GPU info available
                 pass
 
@@ -655,7 +656,7 @@ def make_system_info() -> SystemInfo:  # noqa: C901
             # ¯\_(ツ)_/¯
             info.cpu = cpu_info_dict.get("vendor_id", "")
 
-    except PermissionError:
+    except (PermissionError, FileNotFoundError):
         # nothing we can do here; we're not getting CPU info
         pass
     import platform
@@ -771,7 +772,9 @@ def run_pytorch_script(  # noqa: C901
         # "compile" step: execute the script once. Will populate
         # `load_inline`'s compile cache, so the actual runs will be faster.
         try:
-            compile_run = run_program(["python3", "submission.py"], seed=1, timeout=Timeout.COMPILE)
+            compile_run = run_program(
+                [sys.executable, "submission.py"], seed=1, timeout=Timeout.COMPILE
+            )
             if "-DTORCH_EXTENSION_NAME" in compile_run.stdout:
                 comp = CompileResult(
                     nvcc_found=True,
@@ -797,7 +800,7 @@ def run_pytorch_script(  # noqa: C901
                 exit_code=e.returncode,
             )
 
-        run, profile = run_single_evaluation(["python3", main], **kwargs)
+        run, profile = run_single_evaluation([sys.executable, main], **kwargs)
 
         return EvalResult(
             start=start,
