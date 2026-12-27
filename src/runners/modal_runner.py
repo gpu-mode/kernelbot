@@ -8,7 +8,7 @@ from pathlib import Path
 from modal import App, Image, Volume
 from nvcc_toolchain import BINARY_SHA256, RELEASE, install_nvcc_toolchain
 
-from libkernelbot.consts import Timeout
+from libkernelbot.consts import MODAL_PROFILING_DISABLED_ERROR, SubmissionMode, Timeout
 from libkernelbot.python_precompile import compile_python, run_with_cpu_artifacts
 from libkernelbot.run_eval import FullResult, SystemInfo, run_config
 
@@ -147,13 +147,6 @@ cuda_image = (
     .env({"CXX": "/opt/kernelbot-pch/compiler.py", "KERNELBOT_PCH_VOLUME": PCH_VOLUME_NAME})
 )
 
-# NCU 2026.2 in CUDA 13.3 returned NaN hardware counters on Modal B200.
-# Keep the tested profiler until a newer version passes the same capture check.
-cuda_image = cuda_image.apt_install("nsight-compute-2025.2.1").run_commands(
-    "ln -sf /opt/nvidia/nsight-compute/2025.2.1/ncu $(command -v ncu)",
-    "ncu --version",
-)
-
 # This switch selects a separately versioned runner image. Keeping it separate
 # from PCH enablement allows a same-compiler comparison and independent rollback.
 NVCC_PCH_MOUNT = "/kernelbot-nvcc-pch"
@@ -177,11 +170,6 @@ if NVCC_TOOLCHAIN_ENABLED:
         "libnvptxcompiler-13-4=13.4.92-1",
     ).run_commands(
         "ln -sfn /usr/local/cuda-13.4 /usr/local/cuda",
-        # The toolkit meta-package may install a newer Nsight. Keep the tested
-        # profiler on both CUDA's and the system's command lookup paths.
-        "ln -sfn /opt/nvidia/nsight-compute/2025.2.1/ncu /usr/local/cuda/bin/ncu",
-        "ln -sfn /opt/nvidia/nsight-compute/2025.2.1/ncu /usr/local/bin/ncu",
-        "ncu --version",
         "tileiras --version",
         "compute-sanitizer --version",
         (
@@ -256,6 +244,13 @@ def modal_run_config(  # noqa: C901
     timeout_seconds: int = MODAL_RUN_TIMEOUT_SECONDS,
 ) -> FullResult:
     """Modal version of run_pytorch_script, handling timeouts"""
+    if config.get("mode") == SubmissionMode.PROFILE.value:
+        return FullResult(
+            success=False,
+            error=MODAL_PROFILING_DISABLED_ERROR,
+            runs={},
+            system=SystemInfo(),
+        )
     try:
         with timeout(timeout_seconds):
             return run_with_cpu_artifacts(config, run_config)

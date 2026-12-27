@@ -60,6 +60,14 @@ def get_gpu_by_name(name: str) -> GPU:
     return _GPU_LOOKUP.get(name, None)
 
 
+MODAL_PROFILING_DISABLED_ERROR = "NCU profiling on Modal is currently disabled."
+
+
+def is_modal_gpu(name: str) -> bool:
+    gpu = get_gpu_by_name(name)
+    return gpu is not None and gpu.runner == "Modal"
+
+
 class ExitCode(IntEnum):
     """
     Exit codes for our runners. These are just the codes actively return,
